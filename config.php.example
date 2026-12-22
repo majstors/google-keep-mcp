@@ -1,0 +1,24 @@
+<?php
+/**
+ * Google Keep MCP — configuration
+ *
+ * Copy this file to config.php and fill in your values.
+ * Never commit config.php to version control.
+ */
+
+// Your Google account email
+define('GOOGLE_EMAIL', 'your@gmail.com');
+
+// Google Master Token (starts with "aas_et/")
+// See README.md for how to obtain it.
+define('GOOGLE_MASTER_TOKEN', 'aas_et/...');
+
+// Bearer token for MCP client authentication.
+// Generate a secure token with:
+//   php -r "echo bin2hex(random_bytes(32));"
+define('SECRET_TOKEN', 'your-secret-token-here');
+
+// Debug logging. When true, every request and response is written to debug.log
+// in the project root. The web server user (e.g. www-data) must have write
+// permission on the project root directory.
+define('DEBUG_MODE', false);

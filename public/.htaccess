@@ -1,0 +1,6 @@
+DirectoryIndex index.php
+
+# Allow OPTIONS for CORS preflight without going through PHP
+RewriteEngine On
+RewriteCond %{REQUEST_METHOD} OPTIONS
+RewriteRule .* - [R=204,L]
