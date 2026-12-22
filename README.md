@@ -98,7 +98,20 @@ When `DEBUG_MODE` is `true`, every request and response is written to `debug.log
 
 Authentication uses a **Master Token** — a long-lived credential that identifies your Google account to the Keep API without requiring your password on the server.
 
-> A PHP-based token acquisition tool is planned. For now, run this **one-time** Python script on any machine (Python does not need to be installed on the server):
+### Option A — Setup page (recommended)
+
+Open `https://your-domain.com/setup.php` in a browser. Enter your Google email and an [App Password](https://myaccount.google.com/apppasswords) — the page will:
+
+- call Google's auth API and obtain the master token
+- generate a random `SECRET_TOKEN`
+- write `config.php` automatically
+- show the final **MCP URL** to paste into Claude.ai
+
+**Delete `setup.php` from the server after use** — it accepts credentials and should not remain publicly accessible.
+
+### Option B — Python one-liner
+
+Run this **once** on any machine (Python does not need to be installed on the server):
 
 ```bash
 pip install gpsoauth
@@ -111,9 +124,9 @@ print(res.get("Token", res))
 EOF
 ```
 
-> **Use a [Google App Password](https://myaccount.google.com/apppasswords)** (requires 2FA), not your regular account password. The token starts with `aas_et/`.
+Paste the printed token into `config.php` as `GOOGLE_MASTER_TOKEN`.
 
-Paste the token into `config.php` as `GOOGLE_MASTER_TOKEN`.
+> **Use a [Google App Password](https://myaccount.google.com/apppasswords)** (requires 2FA) for both options, not your regular account password. The token starts with `aas_et/`.
 
 ## Connecting to Claude.ai
 
