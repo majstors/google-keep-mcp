@@ -6,15 +6,13 @@ A **pure PHP** MCP server that exposes Google Keep as a [Streamable HTTP MCP](ht
 Claude.ai  ──HTTP──▶  public/index.php  ──HTTP──▶  Google Keep API
 ```
 
-> **Based on [`gkeepapi`](https://github.com/kiwiz/gkeepapi)** — this project is a PHP port of the authentication and sync protocol originally implemented in the [`gkeepapi`](https://github.com/kiwiz/gkeepapi) Python library and exposed as MCP tools by the [`keep-mcp`](https://pypi.org/project/keep-mcp/) Python package. No Python is needed at runtime.
-
 ## Requirements
 
 | Requirement | Notes |
 |---|---|
 | PHP 7.4+ | cURL extension must be enabled |
 | Apache + `mod_rewrite` | Nginx works too — see [Nginx config](#nginx) |
-| Google Master Token | See [Getting the token](#getting-the-google-master-token) |
+| Google Cloud project | OAuth2 credentials — see [Setup](#setup) |
 
 ## Project structure
 
@@ -26,6 +24,7 @@ Claude.ai  ──HTTP──▶  public/index.php  ──HTTP──▶  Google Ke
 ├── debug.log           ← created when DEBUG_MODE = true
 └── public/             ← DocumentRoot points here
     ├── index.php       ← HTTP entry point
+    ├── setup.php       ← one-time OAuth2 setup (delete after use)
     └── .htaccess
 ```
 
@@ -37,10 +36,7 @@ Claude.ai  ──HTTP──▶  public/index.php  ──HTTP──▶  Google Ke
 
 ```bash
 git clone https://github.com/stevan-majstorovic/google-keep-mcp.git /var/www/keep-mcp
-cp /var/www/keep-mcp/config.php.example /var/www/keep-mcp/config.php
 ```
-
-Edit `config.php` with your credentials (see [Configuration](#configuration)).
 
 ### 2. Apache virtual host
 
@@ -78,13 +74,37 @@ server {
 }
 ```
 
+## Setup
+
+### Option A — Setup page (recommended)
+
+Open `https://your-domain.com/setup.php` in a browser. It walks you through creating a Google Cloud OAuth2 app and runs the authorization flow automatically.
+
+**Before you start, you need a Google Cloud project with OAuth2 credentials:**
+
+1. Go to [console.cloud.google.com](https://console.cloud.google.com) and create a new project.
+2. **APIs & Services → OAuth consent screen** — User type: External, fill in App name and your email. On the last screen click **Publish App** (no verification needed — this prevents refresh tokens from expiring in 7 days).
+3. **APIs & Services → Credentials → + Create Credentials → OAuth client ID** — Application type: **Web application**. Under *Authorized redirect URIs* add `https://your-domain.com/setup.php`. Click **Create** and copy the Client ID and Client Secret.
+4. Open `https://your-domain.com/setup.php`, enter your email, Client ID and Client Secret, then click **Authorize with Google**.
+5. The page writes `config.php` automatically and shows the MCP URL to paste into Claude.ai.
+
+**Delete `setup.php` after use** — it accepts OAuth credentials and must not remain publicly accessible.
+
+### Option B — Manual setup
+
+1. Complete steps 1–3 above to get a Client ID and Client Secret.
+2. Run the authorization flow manually using `curl` or any OAuth2 tool to exchange an authorization code for a refresh token (scope: `https://www.googleapis.com/auth/memento https://www.googleapis.com/auth/reminders`).
+3. Copy `config.php.example` to `config.php` and fill in all values.
+
 ## Configuration
 
 ```php
-define('GOOGLE_EMAIL',        'your@gmail.com');
-define('GOOGLE_MASTER_TOKEN', 'aas_et/...');
-define('SECRET_TOKEN',        'your-secret-token');
-define('DEBUG_MODE',          false);
+define('GOOGLE_EMAIL',         'your@gmail.com');
+define('GOOGLE_CLIENT_ID',     '123456789-abc.apps.googleusercontent.com');
+define('GOOGLE_CLIENT_SECRET', 'GOCSPX-...');
+define('GOOGLE_REFRESH_TOKEN', '1//...');
+define('SECRET_TOKEN',         'your-secret-token');
+define('DEBUG_MODE',           false);
 ```
 
 Generate a secret token:
@@ -94,45 +114,12 @@ php -r "echo bin2hex(random_bytes(32));"
 
 When `DEBUG_MODE` is `true`, every request and response is written to `debug.log` in the project root. The web server user (e.g. `www-data`) needs write permission on the project root directory.
 
-## Getting the Google Master Token
-
-Authentication uses a **Master Token** — a long-lived credential that identifies your Google account to the Keep API without requiring your password on the server.
-
-### Option A — Setup page (recommended)
-
-Open `https://your-domain.com/setup.php` in a browser. Enter your Google email and an [App Password](https://myaccount.google.com/apppasswords) — the page will:
-
-- call Google's auth API and obtain the master token
-- generate a random `SECRET_TOKEN`
-- write `config.php` automatically
-- show the final **MCP URL** to paste into Claude.ai
-
-**Delete `setup.php` from the server after use** — it accepts credentials and should not remain publicly accessible.
-
-### Option B — Python one-liner
-
-Run this **once** on any machine (Python does not need to be installed on the server):
-
-```bash
-pip install gpsoauth
-python3 - <<'EOF'
-import gpsoauth, getpass
-email    = input("Google email: ")
-password = getpass.getpass("App password: ")
-res = gpsoauth.perform_master_login(email, password, "0000000000000000")
-print(res.get("Token", res))
-EOF
-```
-
-Paste the printed token into `config.php` as `GOOGLE_MASTER_TOKEN`.
-
-> **Use a [Google App Password](https://myaccount.google.com/apppasswords)** (requires 2FA) for both options, not your regular account password. The token starts with `aas_et/`.
-
 ## Connecting to Claude.ai
 
 1. Go to **Claude.ai → Settings → Integrations → Add MCP server**
-2. Set the URL to `https://mcp.example.com/`
-3. Set the Authorization header to `Bearer <your SECRET_TOKEN>`
+2. Set the URL to `https://mcp.example.com/?token=<your SECRET_TOKEN>`
+
+(The setup page generates this URL for you automatically.)
 
 ## Available tools
 
@@ -174,13 +161,14 @@ tail -f /var/www/keep-mcp/debug.log
 - Keep `DocumentRoot` pointing to `public/` — `config.php`, `keep-mcp.php`, and `debug.log` must never be web-accessible.
 - Always run behind HTTPS.
 - `SECRET_TOKEN` is the only authentication layer between the internet and your Google Keep data. Use a strong, randomly generated value.
+- Delete `setup.php` after completing the initial setup.
 - The Google Keep API used by this project is unofficial (reverse-engineered). It may change without notice.
 
 ## How it works
 
 Each HTTP POST spawns no external processes. The PHP handler:
 
-1. Authenticates to Google using the Master Token via `android.clients.google.com/auth` (pretending to be the Keep Android app) to obtain a short-lived OAuth token.
+1. Exchanges the stored refresh token for a short-lived access token via `oauth2.googleapis.com/token`.
 2. Fetches all notes and labels via a full sync to `googleapis.com/notes/v1/changes`.
 3. Applies the requested operation (find, create, update, delete, etc.) locally.
 4. For write operations, sends the modified nodes back via a second sync call.

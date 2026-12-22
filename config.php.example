@@ -4,14 +4,18 @@
  *
  * Copy this file to config.php and fill in your values.
  * Never commit config.php to version control.
+ *
+ * Run public/setup.php once to generate this file automatically.
  */
 
 // Your Google account email
 define('GOOGLE_EMAIL', 'your@gmail.com');
 
-// Google Master Token (starts with "aas_et/")
-// See README.md for how to obtain it.
-define('GOOGLE_MASTER_TOKEN', 'aas_et/...');
+// OAuth2 credentials — obtained via public/setup.php or Google Cloud Console
+// See README.md for instructions.
+define('GOOGLE_CLIENT_ID',     '123456789-abc.apps.googleusercontent.com');
+define('GOOGLE_CLIENT_SECRET', 'GOCSPX-...');
+define('GOOGLE_REFRESH_TOKEN', '1//...');
 
 // Bearer token for MCP client authentication.
 // Generate a secure token with:

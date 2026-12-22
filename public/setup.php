@@ -1,218 +1,119 @@
 <?php
 /**
- * Google Keep MCP — One-Time Setup
+ * Google Keep MCP — One-Time Setup (OAuth2)
  *
- * Enter your Google email and App Password to:
- *   1. Obtain the Google Master Token (aas_et/...)
- *   2. Generate a SECRET_TOKEN
- *   3. Write config.php automatically
+ * Guides you through Google Cloud Console setup and runs the OAuth2
+ * authorization flow to obtain a refresh token for config.php.
  *
  * !! DELETE THIS FILE after setup is complete !!
  */
 
-// ─── Google auth constants ─────────────────────────────────────────────────
+session_start();
 
-define('SETUP_AUTH_URL',   'https://android.clients.google.com/auth');
-define('SETUP_USER_AGENT', 'GoogleAuth/1.4');
-define('SETUP_APP_SIG',    '38918a453d07199354f8b19af05ec6562ced5788');
-define('SETUP_B64_KEY',
-    'AAAAgMom/1a/v0lblO2Ubrt60J2gcuXSljGFQXgcyZWveWLEwo6prwgi3' .
-    'iJIZdodyhKZQrNWp5nKJ3srRXcUW+F1BD3baEVGcmEgqaLZUNBjm057pK' .
-    'RI16kB0YppeGx5qIQ5QjKzsR8ETQbKLNWgRY0QRNVz34kMJR3P/LgHax/' .
-    '6rmf5AAAAAwEAAQ=='
-);
+define('OAUTH_SCOPES', 'https://www.googleapis.com/auth/memento https://www.googleapis.com/auth/reminders');
 
-// ─── RSA helpers ──────────────────────────────────────────────────────────
+$scheme       = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+$host         = $_SERVER['HTTP_HOST'];
+$redirect_uri = $scheme . '://' . $host . $_SERVER['SCRIPT_NAME'];
 
-function setup_asn_len(int $n): string
-{
-    if ($n < 0x80)  return chr($n);
-    if ($n < 0x100) return "\x81" . chr($n);
-    return "\x82" . chr(($n >> 8) & 0xff) . chr($n & 0xff);
-}
-
-function setup_asn_int(string $bytes): string
-{
-    if (ord($bytes[0]) & 0x80) $bytes = "\x00" . $bytes;
-    return "\x02" . setup_asn_len(strlen($bytes)) . $bytes;
-}
-
-function setup_rsa_pem(string $modulus, string $exponent): string
-{
-    $n    = setup_asn_int($modulus);
-    $e    = setup_asn_int($exponent);
-    $rsa  = "\x30" . setup_asn_len(strlen($n) + strlen($e)) . $n . $e;
-    $algo = "\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00";
-    $bits = "\x03" . setup_asn_len(strlen($rsa) + 1) . "\x00" . $rsa;
-    $spki = "\x30" . setup_asn_len(strlen($algo) + strlen($bits)) . $algo . $bits;
-    return "-----BEGIN PUBLIC KEY-----\n"
-        . chunk_split(base64_encode($spki), 64, "\n")
-        . "-----END PUBLIC KEY-----\n";
-}
-
-function setup_construct_signature(string $email, string $password): string
-{
-    $bin = base64_decode(SETUP_B64_KEY);
-    $pos = 0;
-
-    $mod_len  = unpack('N', substr($bin, $pos, 4))[1]; $pos += 4;
-    $modulus  = substr($bin, $pos, $mod_len);           $pos += $mod_len;
-    $exp_len  = unpack('N', substr($bin, $pos, 4))[1]; $pos += 4;
-    $exponent = substr($bin, $pos, $exp_len);
-
-    // key_to_struct matches gpsoauth exactly (fixed prefix bytes for this key)
-    $struct  = "\x00\x00\x00\x80" . $modulus . "\x00\x00\x00\x03" . $exponent;
-    $key_sig = substr(sha1($struct, true), 0, 4);
-
-    $pem = setup_rsa_pem($modulus, $exponent);
-
-    if (!openssl_public_encrypt($email . "\x00" . $password, $encrypted, $pem, OPENSSL_PKCS1_OAEP_PADDING)) {
-        throw new RuntimeException('RSA encryption failed: ' . openssl_error_string());
-    }
-
-    return rtrim(strtr(base64_encode("\x00" . $key_sig . $encrypted), '+/', '-_'), '=');
-}
-
-// ─── Master token retrieval ───────────────────────────────────────────────
-
-function setup_get_master_token(string $email, string $password): string
-{
-    $sig  = setup_construct_signature($email, $password);
-    $data = http_build_query([
-        'accountType'                  => 'HOSTED_OR_GOOGLE',
-        'Email'                        => $email,
-        'has_permission'               => '1',
-        'add_account'                  => '1',
-        'EncryptedPasswd'              => $sig,
-        'service'                      => 'ac2dm',
-        'source'                       => 'android',
-        'androidId'                    => '0000000000000000',
-        'device_country'               => 'us',
-        'operatorCountry'              => 'us',
-        'lang'                         => 'en',
-        'sdk_version'                  => '17',
-        'google_play_services_version' => '240913000',
-        'client_sig'                   => SETUP_APP_SIG,
-        'callerSig'                    => SETUP_APP_SIG,
-        'droidguard_results'           => 'dummy123',
-    ]);
-
-    $ch = curl_init(SETUP_AUTH_URL);
-    curl_setopt_array($ch, [
-        CURLOPT_POST           => true,
-        CURLOPT_POSTFIELDS     => $data,
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_FOLLOWLOCATION => true,
-        CURLOPT_USERAGENT      => SETUP_USER_AGENT,
-        CURLOPT_HTTPHEADER     => [
-            'Content-Type: application/x-www-form-urlencoded',
-            'Accept-Encoding: identity',
-        ],
-        CURLOPT_HTTP_VERSION   => CURL_HTTP_VERSION_1_1,
-        CURLOPT_SSL_VERIFYPEER => true,
-        CURLOPT_TIMEOUT        => 15,
-    ]);
-
-    $resp = curl_exec($ch);
-    $err  = curl_error($ch);
-    curl_close($ch);
-
-    if ($resp === false) {
-        throw new RuntimeException('Network error: ' . $err);
-    }
-
-    $parsed = [];
-    foreach (explode("\n", trim($resp)) as $line) {
-        if ($line === '') continue;
-        [$k, $v] = array_pad(explode('=', $line, 2), 2, '');
-        $parsed[$k] = $v;
-    }
-
-    if (isset($parsed['Error'])) {
-        $msg    = $parsed['Error'];
-        $detail = isset($parsed['ErrorDetail']) ? ' (' . $parsed['ErrorDetail'] . ')' : '';
-        $info   = isset($parsed['Info'])        ? ' — Info: ' . $parsed['Info']       : '';
-        if ($msg === 'BadAuthentication') {
-            throw new RuntimeException(
-                'Bad credentials' . $detail . '. Make sure you are using an App Password — not your regular Google password. '
-                . 'Create one at myaccount.google.com/apppasswords (requires 2FA).' . $info
-            );
-        }
-        if ($msg === 'NeedsBrowser') {
-            throw new RuntimeException(
-                'Google requires browser verification. Dismiss any "Unusual activity" security alerts '
-                . 'on your account and try again.' . $detail . $info
-            );
-        }
-        throw new RuntimeException('Google error: ' . htmlspecialchars($msg . $detail . $info)
-            . "\n\nFull response:\n" . htmlspecialchars(substr($resp, 0, 500)));
-    }
-
-    if (empty($parsed['Token'])) {
-        throw new RuntimeException(
-            'Google did not return a token. Full response: ' . htmlspecialchars(substr($resp, 0, 500))
-        );
-    }
-
-    return $parsed['Token'];
-}
-
-// ─── Shared: build config + result ───────────────────────────────────────
-
-function setup_build_result(string $email, string $master_token): array
-{
-    $secret_token = bin2hex(random_bytes(32));
-
-    $config_php = "<?php\n"
-        . "define('GOOGLE_EMAIL',        " . var_export($email, true) . ");\n"
-        . "define('GOOGLE_MASTER_TOKEN', " . var_export($master_token, true) . ");\n"
-        . "define('SECRET_TOKEN',        " . var_export($secret_token, true) . ");\n"
-        . "define('DEBUG_MODE',          false);\n";
-
-    $config_path  = __DIR__ . '/../config.php';
-    $wrote_config = (@file_put_contents($config_path, $config_php) !== false);
-
-    $scheme  = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-    $host    = $_SERVER['HTTP_HOST'];
-    $mcp_url = $scheme . '://' . $host . '/?token=' . $secret_token;
-
-    return compact('config_php', 'wrote_config', 'mcp_url');
-}
-
-// ─── Handle POST ──────────────────────────────────────────────────────────
-
-$result = null;
 $error  = null;
-$active_tab = 'app';
+$result = null;
+$step   = 'form';
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $mode  = $_POST['mode'] ?? 'app';
-    $email = trim($_POST['email'] ?? '');
-    $active_tab = $mode;
+// ─── Step 3: OAuth callback ────────────────────────────────────────────────
 
-    if ($mode === 'token') {
-        // Direct master token entry — no RSA needed
-        $master_token = trim($_POST['master_token'] ?? '');
-        if (!$email || !$master_token) {
-            $error = 'Email and Master Token are required.';
-        } elseif (strpos($master_token, 'aas_et/') !== 0) {
-            $error = 'Master Token must start with "aas_et/".';
-        } else {
-            $result = setup_build_result($email, $master_token);
-        }
+if (isset($_GET['code'])) {
+    $step = 'callback';
+
+    if (empty($_GET['state']) || $_GET['state'] !== ($_SESSION['oauth_state'] ?? '')) {
+        $error = 'Invalid state — possible CSRF. Please start over.';
+    } elseif (empty($_SESSION['client_id']) || empty($_SESSION['client_secret'])) {
+        $error = 'Session expired. Please start over.';
     } else {
-        // App Password → RSA → Google API
-        $password = preg_replace('/\s+/', '', trim($_POST['password'] ?? ''));
-        if (!$email || !$password) {
-            $error = 'Email and App Password are required.';
+        $data = http_build_query([
+            'code'          => $_GET['code'],
+            'client_id'     => $_SESSION['client_id'],
+            'client_secret' => $_SESSION['client_secret'],
+            'redirect_uri'  => $redirect_uri,
+            'grant_type'    => 'authorization_code',
+        ]);
+
+        $ch = curl_init('https://oauth2.googleapis.com/token');
+        curl_setopt_array($ch, [
+            CURLOPT_POST           => true,
+            CURLOPT_POSTFIELDS     => $data,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER     => ['Content-Type: application/x-www-form-urlencoded'],
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_TIMEOUT        => 15,
+        ]);
+        $resp = curl_exec($ch);
+        curl_close($ch);
+
+        $tokens = json_decode($resp, true);
+
+        if (empty($tokens['refresh_token'])) {
+            $detail = isset($tokens['error']) ? $tokens['error'] . ': ' . ($tokens['error_description'] ?? '') : $resp;
+            $error  = 'Token exchange failed — ' . htmlspecialchars($detail)
+                    . "\n\nMake sure you clicked \"Allow\" on the Google consent screen and that the redirect URI is registered correctly.";
         } else {
-            try {
-                $master_token = setup_get_master_token($email, $password);
-                $result = setup_build_result($email, $master_token);
-            } catch (Exception $e) {
-                $error = $e->getMessage();
-            }
+            $email         = $_SESSION['email'];
+            $client_id     = $_SESSION['client_id'];
+            $client_secret = $_SESSION['client_secret'];
+            $refresh_token = $tokens['refresh_token'];
+            $secret_token  = bin2hex(random_bytes(32));
+
+            $config_php = "<?php\n"
+                . "define('GOOGLE_EMAIL',         " . var_export($email, true) . ");\n"
+                . "define('GOOGLE_CLIENT_ID',     " . var_export($client_id, true) . ");\n"
+                . "define('GOOGLE_CLIENT_SECRET', " . var_export($client_secret, true) . ");\n"
+                . "define('GOOGLE_REFRESH_TOKEN', " . var_export($refresh_token, true) . ");\n"
+                . "define('SECRET_TOKEN',         " . var_export($secret_token, true) . ");\n"
+                . "define('DEBUG_MODE',           false);\n";
+
+            $wrote_config = (@file_put_contents(__DIR__ . '/../config.php', $config_php) !== false);
+            $mcp_url      = $scheme . '://' . $host . '/?token=' . $secret_token;
+
+            session_destroy();
+            $result = compact('config_php', 'wrote_config', 'mcp_url');
         }
+    }
+}
+
+// ─── Step 2: Handle form POST ─────────────────────────────────────────────
+
+elseif (isset($_GET['error'])) {
+    $step  = 'callback';
+    $error = 'Google denied access: ' . htmlspecialchars($_GET['error'])
+           . (isset($_GET['error_description']) ? ' — ' . htmlspecialchars($_GET['error_description']) : '');
+}
+
+elseif ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $email         = trim($_POST['email']         ?? '');
+    $client_id     = trim($_POST['client_id']     ?? '');
+    $client_secret = trim($_POST['client_secret'] ?? '');
+
+    if (!$email || !$client_id || !$client_secret) {
+        $error = 'All three fields are required.';
+    } else {
+        $_SESSION['email']         = $email;
+        $_SESSION['client_id']     = $client_id;
+        $_SESSION['client_secret'] = $client_secret;
+        $_SESSION['oauth_state']   = bin2hex(random_bytes(16));
+
+        $auth_url = 'https://accounts.google.com/o/oauth2/v2/auth?' . http_build_query([
+            'client_id'     => $client_id,
+            'redirect_uri'  => $redirect_uri,
+            'response_type' => 'code',
+            'scope'         => OAUTH_SCOPES,
+            'access_type'   => 'offline',
+            'prompt'        => 'consent',
+            'state'         => $_SESSION['oauth_state'],
+            'login_hint'    => $email,
+        ]);
+
+        header('Location: ' . $auth_url);
+        exit;
     }
 }
 ?>
@@ -225,75 +126,71 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#f0f4f8;color:#1a202c;min-height:100vh;display:flex;align-items:flex-start;justify-content:center;padding:40px 16px}
-.card{background:#fff;border-radius:12px;box-shadow:0 2px 16px rgba(0,0,0,.1);width:100%;max-width:580px;overflow:hidden}
+.card{background:#fff;border-radius:12px;box-shadow:0 2px 16px rgba(0,0,0,.1);width:100%;max-width:620px;overflow:hidden}
 .card-header{background:#1a73e8;color:#fff;padding:28px 32px}
 .card-header h1{font-size:22px;font-weight:600;letter-spacing:-.3px}
 .card-header p{margin-top:6px;font-size:14px;opacity:.85}
 .card-body{padding:32px}
 
-.tabs{display:flex;gap:0;margin-bottom:24px;border-bottom:2px solid #e5e7eb}
-.tab-btn{padding:10px 18px;background:none;border:none;font-size:14px;font-weight:600;color:#6b7280;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-2px;transition:color .15s,border-color .15s}
-.tab-btn.active{color:#1a73e8;border-bottom-color:#1a73e8}
-.tab-panel{display:none}.tab-panel.active{display:block}
+/* steps */
+.steps{counter-reset:step;margin-bottom:28px}
+.step{display:flex;gap:14px;margin-bottom:16px;align-items:flex-start}
+.step-num{flex-shrink:0;width:28px;height:28px;border-radius:50%;background:#e8f0fe;color:#1a73e8;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.step-body{flex:1;font-size:13px;line-height:1.6;color:#374151}
+.step-body strong{display:block;color:#111827;margin-bottom:2px}
+.step-body code{background:#f3f4f6;border-radius:3px;padding:1px 5px;font-size:12px}
+.step-body a{color:#1a73e8;font-weight:600}
 
-.prereq{background:#e8f0fe;border-radius:8px;padding:14px 16px;margin-bottom:24px;font-size:13px;line-height:1.6;color:#174ea6}
-.prereq a{color:#1a73e8;font-weight:600}
-.prereq2{background:#fef3c7;border-radius:8px;padding:14px 16px;margin-bottom:24px;font-size:13px;line-height:1.6;color:#78350f}
-
-.field{margin-bottom:20px}
+/* form */
+.field{margin-bottom:18px}
 .field label{display:block;font-size:13px;font-weight:600;color:#374151;margin-bottom:6px}
-.field input{width:100%;padding:10px 12px;border:1.5px solid #d1d5db;border-radius:8px;font-size:14px;transition:border-color .15s}
+.field input{width:100%;padding:10px 12px;border:1.5px solid #d1d5db;border-radius:8px;font-size:14px;font-family:monospace;transition:border-color .15s}
+.field input[type=email]{font-family:inherit}
 .field input:focus{outline:none;border-color:#1a73e8}
+.field .hint{font-size:11px;color:#9ca3af;margin-top:4px}
 .btn{width:100%;padding:12px;background:#1a73e8;color:#fff;border:none;border-radius:8px;font-size:15px;font-weight:600;cursor:pointer;transition:background .15s}
 .btn:hover{background:#1557b0}
 
-.alert-err{background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:14px 16px;margin-bottom:20px;color:#991b1b;font-size:14px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
+/* alerts */
+.alert-err{background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:14px 16px;margin-bottom:20px;color:#991b1b;font-size:13px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+.alert-info{background:#e8f0fe;border-radius:8px;padding:14px 16px;margin-bottom:24px;font-size:13px;line-height:1.6;color:#174ea6}
+.alert-info a{color:#1a73e8;font-weight:600}
 
+/* result */
 .success-banner{background:#d1fae5;border:1px solid #6ee7b7;border-radius:8px;padding:14px 16px;margin-bottom:24px;display:flex;align-items:center;gap:10px;color:#065f46;font-weight:600;font-size:15px}
-.success-banner svg{flex-shrink:0}
-
 .res-block{margin-bottom:24px}
 .res-block>label{display:block;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;color:#6b7280;margin-bottom:8px}
 .copy-wrap{position:relative}
-.copy-wrap textarea{width:100%;padding:12px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:12.5px;font-family:'SFMono-Regular',Consolas,monospace;background:#f9fafb;color:#111827;resize:none;line-height:1.6;height:140px}
-.copy-wrap .copy-btn{position:absolute;top:8px;right:8px;padding:5px 12px;background:#fff;border:1.5px solid #d1d5db;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;color:#374151;transition:background .15s}
+.copy-wrap textarea{width:100%;padding:12px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:12px;font-family:'SFMono-Regular',Consolas,monospace;background:#f9fafb;color:#111827;resize:none;line-height:1.6;height:150px}
+.copy-wrap .copy-btn{position:absolute;top:8px;right:8px;padding:5px 12px;background:#fff;border:1.5px solid #d1d5db;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;color:#374151}
 .copy-wrap .copy-btn:hover{background:#f3f4f6}
-
-.wrote-note{font-size:12px;margin-top:6px;line-height:1.5}
-.wrote-ok{color:#059669}
-.wrote-fail{color:#b45309}
-
+.wrote-ok{font-size:12px;color:#059669;margin-top:5px}
+.wrote-fail{font-size:12px;color:#b45309;margin-top:5px}
 .divider{border:none;border-top:1px solid #e5e7eb;margin:24px 0}
-
 .mcp-block{background:#0f172a;border-radius:10px;padding:20px}
 .mcp-block>label{color:#94a3b8;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;display:block;margin-bottom:4px}
 .mcp-block .hint{color:#64748b;font-size:12px;margin-bottom:12px;line-height:1.5}
-.mcp-url{color:#4ade80;font-family:'SFMono-Regular',Consolas,monospace;font-size:13px;word-break:break-all;line-height:1.6;margin-bottom:14px}
-.mcp-block .copy-btn{width:100%;padding:9px;background:#1e293b;border:1.5px solid #334155;border-radius:7px;font-size:13px;font-weight:600;cursor:pointer;color:#e2e8f0;transition:background .15s}
+.mcp-url{color:#4ade80;font-family:monospace;font-size:13px;word-break:break-all;line-height:1.6;margin-bottom:14px}
+.mcp-block .copy-btn{width:100%;padding:9px;background:#1e293b;border:1.5px solid #334155;border-radius:7px;font-size:13px;font-weight:600;cursor:pointer;color:#e2e8f0}
 .mcp-block .copy-btn:hover{background:#334155}
-
 .warning{background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:14px 16px;margin-top:24px;font-size:13px;line-height:1.6;color:#92400e}
-.warning strong{display:block;margin-bottom:4px;font-size:13.5px}
+.warning strong{display:block;margin-bottom:4px}
 .warning code{background:#fef3c7;border-radius:3px;padding:1px 5px;font-size:12px}
 </style>
 </head>
 <body>
-
 <div class="card">
   <div class="card-header">
     <h1>Google Keep MCP &mdash; Setup</h1>
-    <p>One-time setup. Enter your credentials to generate config.php and your Claude MCP URL.</p>
+    <p>One-time OAuth2 setup. Takes about 5 minutes.</p>
   </div>
-
   <div class="card-body">
 
 <?php if ($result): ?>
 
     <div class="success-banner">
-      <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
-        <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
-      </svg>
-      Master token retrieved successfully.
+      <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+      Authorization successful!
     </div>
 
     <div class="res-block">
@@ -303,9 +200,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
         <button class="copy-btn" onclick="cp('cfg',this)">Copy</button>
       </div>
       <?php if ($result['wrote_config']): ?>
-        <p class="wrote-note wrote-ok">&#10003; Written to config.php on the server automatically.</p>
+        <p class="wrote-ok">&#10003; Written to config.php on the server automatically.</p>
       <?php else: ?>
-        <p class="wrote-note wrote-fail">Could not write automatically &mdash; copy the content above and save it as <code>config.php</code> in the project root.</p>
+        <p class="wrote-fail">Could not write automatically &mdash; copy the content above and save as <code>config.php</code> in the project root.</p>
       <?php endif; ?>
     </div>
 
@@ -313,15 +210,14 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 
     <div class="mcp-block">
       <label>Claude.ai MCP Server URL</label>
-      <p class="hint">Go to Claude.ai &rarr; Settings &rarr; Integrations &rarr; Add custom integration &rarr; paste this URL as the server URL.</p>
-      <div class="mcp-url" id="mcp-url"><?= htmlspecialchars($result['mcp_url']) ?></div>
+      <p class="hint">Claude.ai &rarr; Settings &rarr; Integrations &rarr; Add custom integration &rarr; paste as server URL.</p>
+      <div class="mcp-url"><?= htmlspecialchars($result['mcp_url']) ?></div>
       <button class="copy-btn" onclick="cpText(<?= json_encode($result['mcp_url']) ?>,this)">Copy URL</button>
     </div>
 
     <div class="warning">
       <strong>&#9888; Delete this file after setup!</strong>
-      <code>rm /var/www/keep.majstors.com/public/setup.php</code><br>
-      This page accepts your App Password &mdash; do not leave it publicly accessible.
+      <code>rm /var/www/keep.majstors.com/public/setup.php</code>
     </div>
 
 <?php else: ?>
@@ -330,87 +226,80 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
       <div class="alert-err"><?= $error ?></div>
     <?php endif; ?>
 
-    <div class="tabs">
-      <button class="tab-btn <?= $active_tab === 'app' ? 'active' : '' ?>" onclick="switchTab('app')">App Password</button>
-      <button class="tab-btn <?= $active_tab === 'token' ? 'active' : '' ?>" onclick="switchTab('token')">I already have a token</button>
+    <div class="alert-info">
+      This page will redirect you to Google to authorize access to Google Keep.
+      You need a <strong>Google Cloud project</strong> with OAuth2 credentials &mdash; follow the steps below.
     </div>
 
-    <!-- Tab 1: App Password -->
-    <div id="tab-app" class="tab-panel <?= $active_tab === 'app' ? 'active' : '' ?>">
-      <div class="prereq">
-        <strong>Before you begin:</strong><br>
-        You need a Google <strong>App Password</strong> &mdash; not your regular Google password.<br>
-        Create one at
-        <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a>
-        (requires 2-step verification to be enabled).
-        Spaces in the password are stripped automatically.
+    <div class="steps">
+      <div class="step">
+        <div class="step-num">1</div>
+        <div class="step-body">
+          <strong>Create a Google Cloud project</strong>
+          Go to <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">console.cloud.google.com/projectcreate</a>,
+          give it any name (e.g. <em>keep-mcp</em>), click <strong>Create</strong>.
+        </div>
       </div>
-      <form method="post">
-        <input type="hidden" name="mode" value="app">
-        <div class="field">
-          <label for="email1">Google Email</label>
-          <input type="email" id="email1" name="email"
-                 value="<?= $active_tab === 'app' ? htmlspecialchars($_POST['email'] ?? '') : '' ?>"
-                 placeholder="you@gmail.com" required>
+      <div class="step">
+        <div class="step-num">2</div>
+        <div class="step-body">
+          <strong>Configure OAuth consent screen</strong>
+          <a href="https://console.cloud.google.com/apis/credentials/consent" target="_blank" rel="noopener">APIs &amp; Services &rarr; OAuth consent screen</a>
+          &rarr; User type: <strong>External</strong> &rarr; fill in App name and your email &rarr; Save.
+          On the last screen click <strong>Publish App</strong> (no verification needed &mdash; this prevents refresh tokens from expiring in 7 days).
         </div>
-        <div class="field">
-          <label for="password">App Password</label>
-          <input type="password" id="password" name="password"
-                 placeholder="xxxx xxxx xxxx xxxx" required autocomplete="off">
+      </div>
+      <div class="step">
+        <div class="step-num">3</div>
+        <div class="step-body">
+          <strong>Create OAuth 2.0 credentials</strong>
+          <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener">APIs &amp; Services &rarr; Credentials</a>
+          &rarr; <strong>+ Create Credentials &rarr; OAuth client ID</strong>
+          &rarr; Application type: <strong>Web application</strong>
+          &rarr; under <em>Authorized redirect URIs</em> add exactly:
+          <br><code><?= htmlspecialchars($redirect_uri) ?></code>
+          <br>Click <strong>Create</strong>, then copy the Client ID and Client Secret.
         </div>
-        <button type="submit" class="btn">Get Token &amp; Configure</button>
-      </form>
+      </div>
+      <div class="step">
+        <div class="step-num">4</div>
+        <div class="step-body">
+          <strong>Fill in the form below and click Authorize</strong>
+          You will be redirected to Google to grant access, then brought back here automatically.
+        </div>
+      </div>
     </div>
 
-    <!-- Tab 2: Direct token entry -->
-    <div id="tab-token" class="tab-panel <?= $active_tab === 'token' ? 'active' : '' ?>">
-      <div class="prereq2">
-        Already ran the Python script or obtained the token another way?
-        Paste it here &mdash; this will generate config.php and your MCP URL without calling Google.
+    <form method="post">
+      <div class="field">
+        <label for="email">Google Email</label>
+        <input type="email" id="email" name="email"
+               value="<?= htmlspecialchars($_POST['email'] ?? '') ?>"
+               placeholder="you@gmail.com" required autofocus>
       </div>
-      <form method="post">
-        <input type="hidden" name="mode" value="token">
-        <div class="field">
-          <label for="email2">Google Email</label>
-          <input type="email" id="email2" name="email"
-                 value="<?= $active_tab === 'token' ? htmlspecialchars($_POST['email'] ?? '') : '' ?>"
-                 placeholder="you@gmail.com" required>
-        </div>
-        <div class="field">
-          <label for="master_token">Master Token</label>
-          <input type="text" id="master_token" name="master_token"
-                 value="<?= htmlspecialchars($_POST['master_token'] ?? '') ?>"
-                 placeholder="aas_et/..." required autocomplete="off" spellcheck="false">
-        </div>
-        <button type="submit" class="btn">Configure</button>
-      </form>
-    </div>
+      <div class="field">
+        <label for="client_id">Client ID</label>
+        <input type="text" id="client_id" name="client_id"
+               value="<?= htmlspecialchars($_POST['client_id'] ?? '') ?>"
+               placeholder="123456789-abc...apps.googleusercontent.com" required spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="client_secret">Client Secret</label>
+        <input type="text" id="client_secret" name="client_secret"
+               value="<?= htmlspecialchars($_POST['client_secret'] ?? '') ?>"
+               placeholder="GOCSPX-..." required spellcheck="false" autocomplete="off">
+        <div class="hint">Never share these values with anyone.</div>
+      </div>
+      <button type="submit" class="btn">Authorize with Google &rarr;</button>
+    </form>
 
 <?php endif; ?>
 
   </div>
 </div>
-
 <script>
-function cp(id, btn) {
-  navigator.clipboard.writeText(document.getElementById(id).value).then(function() {
-    var o = btn.textContent; btn.textContent = 'Copied!';
-    setTimeout(function(){ btn.textContent = o; }, 1800);
-  });
-}
-function cpText(text, btn) {
-  navigator.clipboard.writeText(text).then(function() {
-    var o = btn.textContent; btn.textContent = 'Copied!';
-    setTimeout(function(){ btn.textContent = o; }, 1800);
-  });
-}
-function switchTab(name) {
-  document.querySelectorAll('.tab-btn').forEach(function(b){ b.classList.remove('active'); });
-  document.querySelectorAll('.tab-panel').forEach(function(p){ p.classList.remove('active'); });
-  document.querySelector('.tab-btn[onclick*="' + name + '"]').classList.add('active');
-  document.getElementById('tab-' + name).classList.add('active');
-}
+function cp(id,btn){navigator.clipboard.writeText(document.getElementById(id).value).then(function(){var o=btn.textContent;btn.textContent='Copied!';setTimeout(function(){btn.textContent=o;},1800);});}
+function cpText(t,btn){navigator.clipboard.writeText(t).then(function(){var o=btn.textContent;btn.textContent='Copied!';setTimeout(function(){btn.textContent=o;},1800);});}
 </script>
-
 </body>
 </html>

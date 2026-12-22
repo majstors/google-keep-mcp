@@ -5,77 +5,45 @@
  * Replaces the Python keep-mcp subprocess with direct HTTP calls to Google's
  * Keep API. Implements the same MCP tools as the Python version.
  *
- * Required constants (from config.php): GOOGLE_EMAIL, GOOGLE_MASTER_TOKEN
+ * Required constants (from config.php):
+ *   GOOGLE_EMAIL, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN
  */
 
-const KEEP_AUTH_URL  = 'https://android.clients.google.com/auth';
 const KEEP_API_URL   = 'https://www.googleapis.com/notes/v1/';
 const KEEP_MCP_LABEL = 'keep-mcp';
-const KEEP_APP_SIG   = '38918a453d07199354f8b19af05ec6562ced5788';
-const KEEP_SCOPES    = 'oauth2:https://www.googleapis.com/auth/memento https://www.googleapis.com/auth/reminders';
 
 // ─── Authentication ───────────────────────────────────────────────────────────
 
 function keep_get_auth_token(): string
 {
-    $email  = GOOGLE_EMAIL;
-    $token  = GOOGLE_MASTER_TOKEN;
-    $dev_id = sprintf('%012x', abs(crc32($email)));
-
     $data = http_build_query([
-        'accountType'                  => 'HOSTED_OR_GOOGLE',
-        'Email'                        => $email,
-        'has_permission'               => '1',
-        'EncryptedPasswd'              => $token,
-        'service'                      => KEEP_SCOPES,
-        'source'                       => 'android',
-        'androidId'                    => $dev_id,
-        'app'                          => 'com.google.android.keep',
-        'client_sig'                   => KEEP_APP_SIG,
-        'device_country'               => 'us',
-        'operatorCountry'              => 'us',
-        'lang'                         => 'en',
-        'sdk_version'                  => '17',
-        'google_play_services_version' => '240913000',
+        'client_id'     => GOOGLE_CLIENT_ID,
+        'client_secret' => GOOGLE_CLIENT_SECRET,
+        'refresh_token' => GOOGLE_REFRESH_TOKEN,
+        'grant_type'    => 'refresh_token',
     ]);
 
-    $ch = curl_init(KEEP_AUTH_URL);
+    $ch = curl_init('https://oauth2.googleapis.com/token');
     curl_setopt_array($ch, [
         CURLOPT_POST           => true,
         CURLOPT_POSTFIELDS     => $data,
         CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_HTTPHEADER     => [
-            'Accept-Encoding: identity',
-            'Content-Type: application/x-www-form-urlencoded',
-            'User-Agent: GoogleAuth/1.4',
-        ],
-        CURLOPT_HTTP_VERSION   => CURL_HTTP_VERSION_1_1,
+        CURLOPT_HTTPHEADER     => ['Content-Type: application/x-www-form-urlencoded'],
         CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_TIMEOUT        => 10,
     ]);
 
     $resp = curl_exec($ch);
-    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
     $err  = curl_error($ch);
     curl_close($ch);
 
-    if ($resp === false) throw new RuntimeException("Auth cURL error: $err");
+    if ($resp === false) throw new RuntimeException("OAuth2 token refresh error: $err");
 
-    $kv = keep_parse_kv($resp);
-    if (!isset($kv['Auth'])) {
-        throw new RuntimeException('Keep auth failed: ' . ($kv['Error'] ?? "HTTP $code"));
+    $data = json_decode($resp, true);
+    if (empty($data['access_token'])) {
+        throw new RuntimeException('OAuth2 token refresh failed: ' . $resp);
     }
-    return $kv['Auth'];
-}
-
-function keep_parse_kv(string $text): array
-{
-    $r = [];
-    foreach (explode("\n", $text) as $line) {
-        $line = trim($line);
-        $pos  = strpos($line, '=');
-        if ($pos !== false) $r[substr($line, 0, $pos)] = substr($line, $pos + 1);
-    }
-    return $r;
+    return $data['access_token'];
 }
 
 // ─── Keep API ────────────────────────────────────────────────────────────────
@@ -105,7 +73,7 @@ function keep_sync(string $auth, array $nodes = [], ?array $labels = null, ?stri
         CURLOPT_POSTFIELDS     => json_encode($params),
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_HTTPHEADER     => [
-            'Authorization: OAuth ' . $auth,
+            'Authorization: Bearer ' . $auth,
             'Content-Type: application/json',
             'User-Agent: x-gkeepapi/0.17.1 (https://github.com/kiwiz/gkeepapi)',
         ],
