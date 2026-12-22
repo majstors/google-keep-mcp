@@ -86,7 +86,7 @@ function setup_get_master_token(string $email, string $password): string
         'EncryptedPasswd'              => $sig,
         'service'                      => 'ac2dm',
         'source'                       => 'android',
-        'androidId'                    => sprintf('%016x', abs(crc32($email))),
+        'androidId'                    => '0000000000000000',
         'device_country'               => 'us',
         'operatorCountry'              => 'us',
         'lang'                         => 'en',
@@ -129,64 +129,89 @@ function setup_get_master_token(string $email, string $password): string
     }
 
     if (isset($parsed['Error'])) {
-        $msg = $parsed['Error'];
+        $msg    = $parsed['Error'];
+        $detail = isset($parsed['ErrorDetail']) ? ' (' . $parsed['ErrorDetail'] . ')' : '';
+        $info   = isset($parsed['Info'])        ? ' — Info: ' . $parsed['Info']       : '';
         if ($msg === 'BadAuthentication') {
             throw new RuntimeException(
-                'Bad credentials. Make sure you are using an App Password — not your regular Google password. ' .
-                'Create one at myaccount.google.com/apppasswords (requires 2FA).'
+                'Bad credentials' . $detail . '. Make sure you are using an App Password — not your regular Google password. '
+                . 'Create one at myaccount.google.com/apppasswords (requires 2FA).' . $info
             );
         }
         if ($msg === 'NeedsBrowser') {
             throw new RuntimeException(
-                'Google requires browser verification. Try again, or temporarily dismiss any ' .
-                '"Unusual activity" security alerts on your account.'
+                'Google requires browser verification. Dismiss any "Unusual activity" security alerts '
+                . 'on your account and try again.' . $detail . $info
             );
         }
-        throw new RuntimeException('Google error: ' . htmlspecialchars($msg));
+        throw new RuntimeException('Google error: ' . htmlspecialchars($msg . $detail . $info)
+            . "\n\nFull response:\n" . htmlspecialchars(substr($resp, 0, 500)));
     }
 
     if (empty($parsed['Token'])) {
         throw new RuntimeException(
-            'Google did not return a token. Response: ' . htmlspecialchars(substr($resp, 0, 300))
+            'Google did not return a token. Full response: ' . htmlspecialchars(substr($resp, 0, 500))
         );
     }
 
     return $parsed['Token'];
 }
 
+// ─── Shared: build config + result ───────────────────────────────────────
+
+function setup_build_result(string $email, string $master_token): array
+{
+    $secret_token = bin2hex(random_bytes(32));
+
+    $config_php = "<?php\n"
+        . "define('GOOGLE_EMAIL',        " . var_export($email, true) . ");\n"
+        . "define('GOOGLE_MASTER_TOKEN', " . var_export($master_token, true) . ");\n"
+        . "define('SECRET_TOKEN',        " . var_export($secret_token, true) . ");\n"
+        . "define('DEBUG_MODE',          false);\n";
+
+    $config_path  = __DIR__ . '/../config.php';
+    $wrote_config = (@file_put_contents($config_path, $config_php) !== false);
+
+    $scheme  = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+    $host    = $_SERVER['HTTP_HOST'];
+    $mcp_url = $scheme . '://' . $host . '/?token=' . $secret_token;
+
+    return compact('config_php', 'wrote_config', 'mcp_url');
+}
+
 // ─── Handle POST ──────────────────────────────────────────────────────────
 
 $result = null;
 $error  = null;
+$active_tab = 'app';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $email    = trim($_POST['email'] ?? '');
-    // Strip spaces — Google shows App Passwords as "xxxx xxxx xxxx xxxx" but the actual value has no spaces
-    $password = str_replace(' ', '', trim($_POST['password'] ?? ''));
+    $mode  = $_POST['mode'] ?? 'app';
+    $email = trim($_POST['email'] ?? '');
+    $active_tab = $mode;
 
-    if (!$email || !$password) {
-        $error = 'Email and App Password are required.';
+    if ($mode === 'token') {
+        // Direct master token entry — no RSA needed
+        $master_token = trim($_POST['master_token'] ?? '');
+        if (!$email || !$master_token) {
+            $error = 'Email and Master Token are required.';
+        } elseif (strpos($master_token, 'aas_et/') !== 0) {
+            $error = 'Master Token must start with "aas_et/".';
+        } else {
+            $result = setup_build_result($email, $master_token);
+        }
     } else {
-        try {
-            $master_token = setup_get_master_token($email, $password);
-            $secret_token = bin2hex(random_bytes(32));
-
-            $config_php = "<?php\n"
-                . "define('GOOGLE_EMAIL',        " . var_export($email, true) . ");\n"
-                . "define('GOOGLE_MASTER_TOKEN', " . var_export($master_token, true) . ");\n"
-                . "define('SECRET_TOKEN',        " . var_export($secret_token, true) . ");\n"
-                . "define('DEBUG_MODE',          false);\n";
-
-            $config_path  = __DIR__ . '/../config.php';
-            $wrote_config = (@file_put_contents($config_path, $config_php) !== false);
-
-            $scheme  = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-            $host    = $_SERVER['HTTP_HOST'];
-            $mcp_url = $scheme . '://' . $host . '/?token=' . $secret_token;
-
-            $result = compact('config_php', 'wrote_config', 'mcp_url');
-        } catch (Exception $e) {
-            $error = $e->getMessage();
+        // App Password → RSA → Google API
+        $password = preg_replace('/\s+/', '', trim($_POST['password'] ?? ''));
+        if (!$email || !$password) {
+            $error = 'Email and App Password are required.';
+        } else {
+            try {
+                $master_token = setup_get_master_token($email, $password);
+                $result = setup_build_result($email, $master_token);
+            } catch (Exception $e) {
+                $error = $e->getMessage();
+            }
         }
     }
 }
@@ -206,8 +231,14 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .card-header p{margin-top:6px;font-size:14px;opacity:.85}
 .card-body{padding:32px}
 
+.tabs{display:flex;gap:0;margin-bottom:24px;border-bottom:2px solid #e5e7eb}
+.tab-btn{padding:10px 18px;background:none;border:none;font-size:14px;font-weight:600;color:#6b7280;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-2px;transition:color .15s,border-color .15s}
+.tab-btn.active{color:#1a73e8;border-bottom-color:#1a73e8}
+.tab-panel{display:none}.tab-panel.active{display:block}
+
 .prereq{background:#e8f0fe;border-radius:8px;padding:14px 16px;margin-bottom:24px;font-size:13px;line-height:1.6;color:#174ea6}
 .prereq a{color:#1a73e8;font-weight:600}
+.prereq2{background:#fef3c7;border-radius:8px;padding:14px 16px;margin-bottom:24px;font-size:13px;line-height:1.6;color:#78350f}
 
 .field{margin-bottom:20px}
 .field label{display:block;font-size:13px;font-weight:600;color:#374151;margin-bottom:6px}
@@ -216,7 +247,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .btn{width:100%;padding:12px;background:#1a73e8;color:#fff;border:none;border-radius:8px;font-size:15px;font-weight:600;cursor:pointer;transition:background .15s}
 .btn:hover{background:#1557b0}
 
-.alert-err{background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:14px 16px;margin-bottom:20px;color:#991b1b;font-size:14px;line-height:1.5}
+.alert-err{background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:14px 16px;margin-bottom:20px;color:#991b1b;font-size:14px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
 
 .success-banner{background:#d1fae5;border:1px solid #6ee7b7;border-radius:8px;padding:14px 16px;margin-bottom:24px;display:flex;align-items:center;gap:10px;color:#065f46;font-weight:600;font-size:15px}
 .success-banner svg{flex-shrink:0}
@@ -299,29 +330,61 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
       <div class="alert-err"><?= $error ?></div>
     <?php endif; ?>
 
-    <div class="prereq">
-      <strong>Before you begin:</strong><br>
-      You need a Google <strong>App Password</strong> &mdash; not your regular Google password.<br>
-      Create one at
-      <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a>
-      (requires 2-step verification to be enabled).
-      Spaces in the password are ignored automatically.
+    <div class="tabs">
+      <button class="tab-btn <?= $active_tab === 'app' ? 'active' : '' ?>" onclick="switchTab('app')">App Password</button>
+      <button class="tab-btn <?= $active_tab === 'token' ? 'active' : '' ?>" onclick="switchTab('token')">I already have a token</button>
     </div>
 
-    <form method="post">
-      <div class="field">
-        <label for="email">Google Email</label>
-        <input type="email" id="email" name="email"
-               value="<?= htmlspecialchars($_POST['email'] ?? '') ?>"
-               placeholder="you@gmail.com" required autofocus>
+    <!-- Tab 1: App Password -->
+    <div id="tab-app" class="tab-panel <?= $active_tab === 'app' ? 'active' : '' ?>">
+      <div class="prereq">
+        <strong>Before you begin:</strong><br>
+        You need a Google <strong>App Password</strong> &mdash; not your regular Google password.<br>
+        Create one at
+        <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a>
+        (requires 2-step verification to be enabled).
+        Spaces in the password are stripped automatically.
       </div>
-      <div class="field">
-        <label for="password">App Password</label>
-        <input type="password" id="password" name="password"
-               placeholder="xxxx xxxx xxxx xxxx" required autocomplete="off">
+      <form method="post">
+        <input type="hidden" name="mode" value="app">
+        <div class="field">
+          <label for="email1">Google Email</label>
+          <input type="email" id="email1" name="email"
+                 value="<?= $active_tab === 'app' ? htmlspecialchars($_POST['email'] ?? '') : '' ?>"
+                 placeholder="you@gmail.com" required>
+        </div>
+        <div class="field">
+          <label for="password">App Password</label>
+          <input type="password" id="password" name="password"
+                 placeholder="xxxx xxxx xxxx xxxx" required autocomplete="off">
+        </div>
+        <button type="submit" class="btn">Get Token &amp; Configure</button>
+      </form>
+    </div>
+
+    <!-- Tab 2: Direct token entry -->
+    <div id="tab-token" class="tab-panel <?= $active_tab === 'token' ? 'active' : '' ?>">
+      <div class="prereq2">
+        Already ran the Python script or obtained the token another way?
+        Paste it here &mdash; this will generate config.php and your MCP URL without calling Google.
       </div>
-      <button type="submit" class="btn">Get Token &amp; Configure</button>
-    </form>
+      <form method="post">
+        <input type="hidden" name="mode" value="token">
+        <div class="field">
+          <label for="email2">Google Email</label>
+          <input type="email" id="email2" name="email"
+                 value="<?= $active_tab === 'token' ? htmlspecialchars($_POST['email'] ?? '') : '' ?>"
+                 placeholder="you@gmail.com" required>
+        </div>
+        <div class="field">
+          <label for="master_token">Master Token</label>
+          <input type="text" id="master_token" name="master_token"
+                 value="<?= htmlspecialchars($_POST['master_token'] ?? '') ?>"
+                 placeholder="aas_et/..." required autocomplete="off" spellcheck="false">
+        </div>
+        <button type="submit" class="btn">Configure</button>
+      </form>
+    </div>
 
 <?php endif; ?>
 
@@ -340,6 +403,12 @@ function cpText(text, btn) {
     var o = btn.textContent; btn.textContent = 'Copied!';
     setTimeout(function(){ btn.textContent = o; }, 1800);
   });
+}
+function switchTab(name) {
+  document.querySelectorAll('.tab-btn').forEach(function(b){ b.classList.remove('active'); });
+  document.querySelectorAll('.tab-panel').forEach(function(p){ p.classList.remove('active'); });
+  document.querySelector('.tab-btn[onclick*="' + name + '"]').classList.add('active');
+  document.getElementById('tab-' + name).classList.add('active');
 }
 </script>
 
