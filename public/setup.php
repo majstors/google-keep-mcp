@@ -132,22 +132,22 @@ function setup_get_master_token(string $email, string $password): string
         $msg = $parsed['Error'];
         if ($msg === 'BadAuthentication') {
             throw new RuntimeException(
-                'Pogrešni kredencijali. Koristi App Password (ne tvoju normalnu lozinku). ' .
-                'Napravi ga na: myaccount.google.com/apppasswords'
+                'Bad credentials. Make sure you are using an App Password — not your regular Google password. ' .
+                'Create one at myaccount.google.com/apppasswords (requires 2FA).'
             );
         }
         if ($msg === 'NeedsBrowser') {
             throw new RuntimeException(
-                'Google zahteva verifikaciju u browseru. Pokušaj ponovo, ili privremeno ' .
-                'isključi "Unusual activity" obaveštenja na svom nalogu.'
+                'Google requires browser verification. Try again, or temporarily dismiss any ' .
+                '"Unusual activity" security alerts on your account.'
             );
         }
-        throw new RuntimeException('Google greška: ' . htmlspecialchars($msg));
+        throw new RuntimeException('Google error: ' . htmlspecialchars($msg));
     }
 
     if (empty($parsed['Token'])) {
         throw new RuntimeException(
-            'Google nije vratio token. Odgovor: ' . htmlspecialchars(substr($resp, 0, 300))
+            'Google did not return a token. Response: ' . htmlspecialchars(substr($resp, 0, 300))
         );
     }
 
@@ -160,11 +160,12 @@ $result = null;
 $error  = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $email    = trim($_POST['email']    ?? '');
-    $password = trim($_POST['password'] ?? '');
+    $email    = trim($_POST['email'] ?? '');
+    // Strip spaces — Google shows App Passwords as "xxxx xxxx xxxx xxxx" but the actual value has no spaces
+    $password = str_replace(' ', '', trim($_POST['password'] ?? ''));
 
     if (!$email || !$password) {
-        $error = 'Unesite email i App Password.';
+        $error = 'Email and App Password are required.';
     } else {
         try {
             $master_token = setup_get_master_token($email, $password);
@@ -183,7 +184,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $host    = $_SERVER['HTTP_HOST'];
             $mcp_url = $scheme . '://' . $host . '/?token=' . $secret_token;
 
-            $result = compact('master_token', 'secret_token', 'config_php', 'wrote_config', 'mcp_url');
+            $result = compact('config_php', 'wrote_config', 'mcp_url');
         } catch (Exception $e) {
             $error = $e->getMessage();
         }
@@ -191,7 +192,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 ?>
 <!DOCTYPE html>
-<html lang="sr">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -199,128 +200,97 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#f0f4f8;color:#1a202c;min-height:100vh;display:flex;align-items:flex-start;justify-content:center;padding:40px 16px}
-.card{background:#fff;border-radius:12px;box-shadow:0 2px 16px rgba(0,0,0,.1);width:100%;max-width:560px;overflow:hidden}
+.card{background:#fff;border-radius:12px;box-shadow:0 2px 16px rgba(0,0,0,.1);width:100%;max-width:580px;overflow:hidden}
 .card-header{background:#1a73e8;color:#fff;padding:28px 32px}
 .card-header h1{font-size:22px;font-weight:600;letter-spacing:-.3px}
 .card-header p{margin-top:6px;font-size:14px;opacity:.85}
 .card-body{padding:32px}
 
-/* pre-form note */
 .prereq{background:#e8f0fe;border-radius:8px;padding:14px 16px;margin-bottom:24px;font-size:13px;line-height:1.6;color:#174ea6}
 .prereq a{color:#1a73e8;font-weight:600}
 
-/* form */
 .field{margin-bottom:20px}
 .field label{display:block;font-size:13px;font-weight:600;color:#374151;margin-bottom:6px}
 .field input{width:100%;padding:10px 12px;border:1.5px solid #d1d5db;border-radius:8px;font-size:14px;transition:border-color .15s}
 .field input:focus{outline:none;border-color:#1a73e8}
 .btn{width:100%;padding:12px;background:#1a73e8;color:#fff;border:none;border-radius:8px;font-size:15px;font-weight:600;cursor:pointer;transition:background .15s}
 .btn:hover{background:#1557b0}
-.btn:disabled{background:#9ca3af;cursor:not-allowed}
 
-/* error */
-.alert-err{background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:14px 16px;margin-bottom:20px;color:#991b1b;font-size:14px}
+.alert-err{background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:14px 16px;margin-bottom:20px;color:#991b1b;font-size:14px;line-height:1.5}
 
-/* result */
-.result-section{margin-top:0}
-.success-banner{background:#d1fae5;border:1px solid #6ee7b7;border-radius:8px;padding:14px 16px;margin-bottom:24px;display:flex;align-items:center;gap:10px;color:#065f46;font-weight:600}
+.success-banner{background:#d1fae5;border:1px solid #6ee7b7;border-radius:8px;padding:14px 16px;margin-bottom:24px;display:flex;align-items:center;gap:10px;color:#065f46;font-weight:600;font-size:15px}
 .success-banner svg{flex-shrink:0}
 
-.res-block{margin-bottom:20px}
-.res-block label{display:block;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;color:#6b7280;margin-bottom:6px}
-.copy-row{display:flex;gap:8px}
-.copy-row input,.copy-row textarea{flex:1;padding:9px 12px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:13px;font-family:monospace;background:#f9fafb;color:#111827;resize:none}
-.copy-row textarea{height:120px;line-height:1.5}
-.copy-btn{flex-shrink:0;padding:9px 14px;background:#f3f4f6;border:1.5px solid #e5e7eb;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;color:#374151;transition:background .15s;white-space:nowrap}
-.copy-btn:hover{background:#e5e7eb}
+.res-block{margin-bottom:24px}
+.res-block>label{display:block;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;color:#6b7280;margin-bottom:8px}
+.copy-wrap{position:relative}
+.copy-wrap textarea{width:100%;padding:12px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:12.5px;font-family:'SFMono-Regular',Consolas,monospace;background:#f9fafb;color:#111827;resize:none;line-height:1.6;height:140px}
+.copy-wrap .copy-btn{position:absolute;top:8px;right:8px;padding:5px 12px;background:#fff;border:1.5px solid #d1d5db;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;color:#374151;transition:background .15s}
+.copy-wrap .copy-btn:hover{background:#f3f4f6}
 
-.mcp-url-block{background:#1a1a2e;border-radius:10px;padding:20px 20px 16px}
-.mcp-url-block label{color:#a0aec0;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;display:block;margin-bottom:10px}
-.mcp-url-value{color:#68d391;font-family:monospace;font-size:13px;word-break:break-all;line-height:1.6;margin-bottom:12px}
-.mcp-url-block .copy-btn{background:#2d3748;border-color:#4a5568;color:#e2e8f0;width:100%}
-.mcp-url-block .copy-btn:hover{background:#4a5568}
-
-.wrote-ok{font-size:12px;color:#059669;margin-top:4px;display:flex;align-items:center;gap:5px}
-.wrote-fail{font-size:12px;color:#b45309;margin-top:4px}
-
-.warning{background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:14px 16px;margin-top:24px;font-size:13px;line-height:1.6;color:#92400e}
-.warning strong{display:block;margin-bottom:4px}
+.wrote-note{font-size:12px;margin-top:6px;line-height:1.5}
+.wrote-ok{color:#059669}
+.wrote-fail{color:#b45309}
 
 .divider{border:none;border-top:1px solid #e5e7eb;margin:24px 0}
+
+.mcp-block{background:#0f172a;border-radius:10px;padding:20px}
+.mcp-block>label{color:#94a3b8;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;display:block;margin-bottom:4px}
+.mcp-block .hint{color:#64748b;font-size:12px;margin-bottom:12px;line-height:1.5}
+.mcp-url{color:#4ade80;font-family:'SFMono-Regular',Consolas,monospace;font-size:13px;word-break:break-all;line-height:1.6;margin-bottom:14px}
+.mcp-block .copy-btn{width:100%;padding:9px;background:#1e293b;border:1.5px solid #334155;border-radius:7px;font-size:13px;font-weight:600;cursor:pointer;color:#e2e8f0;transition:background .15s}
+.mcp-block .copy-btn:hover{background:#334155}
+
+.warning{background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:14px 16px;margin-top:24px;font-size:13px;line-height:1.6;color:#92400e}
+.warning strong{display:block;margin-bottom:4px;font-size:13.5px}
+.warning code{background:#fef3c7;border-radius:3px;padding:1px 5px;font-size:12px}
 </style>
 </head>
 <body>
 
 <div class="card">
   <div class="card-header">
-    <h1>Google Keep MCP — Setup</h1>
-    <p>Jednokratna konfiguracija. Popuni formu i dobićeš sve što ti treba.</p>
+    <h1>Google Keep MCP &mdash; Setup</h1>
+    <p>One-time setup. Enter your credentials to generate config.php and your Claude MCP URL.</p>
   </div>
 
   <div class="card-body">
 
 <?php if ($result): ?>
 
-    <div class="result-section">
+    <div class="success-banner">
+      <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+      </svg>
+      Master token retrieved successfully.
+    </div>
 
-      <div class="success-banner">
-        <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
-        </svg>
-        Master token uspešno pribavljen!
+    <div class="res-block">
+      <label>config.php</label>
+      <div class="copy-wrap">
+        <textarea id="cfg" readonly><?= htmlspecialchars($result['config_php']) ?></textarea>
+        <button class="copy-btn" onclick="cp('cfg',this)">Copy</button>
       </div>
-
       <?php if ($result['wrote_config']): ?>
-        <p class="wrote-ok">
-          <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
-          config.php je automatski upisan na serveru.
-        </p>
-        <div style="margin-bottom:20px"></div>
+        <p class="wrote-note wrote-ok">&#10003; Written to config.php on the server automatically.</p>
       <?php else: ?>
-        <div class="res-block">
-          <label>config.php — kopiraj ručno (web server nema write permisiju)</label>
-          <div class="copy-row">
-            <textarea id="cfg" readonly><?= htmlspecialchars($result['config_php']) ?></textarea>
-            <button class="copy-btn" onclick="cp('cfg',this)">Kopiraj</button>
-          </div>
-          <div class="wrote-fail">Automatski upis nije uspeo — sačuvaj sadržaj iznad u <code>config.php</code> u rootu projekta.</div>
-        </div>
+        <p class="wrote-note wrote-fail">Could not write automatically &mdash; copy the content above and save it as <code>config.php</code> in the project root.</p>
       <?php endif; ?>
+    </div>
 
-      <div class="res-block">
-        <label>Google Master Token</label>
-        <div class="copy-row">
-          <input id="mt" type="text" readonly value="<?= htmlspecialchars($result['master_token']) ?>">
-          <button class="copy-btn" onclick="cp('mt',this)">Kopiraj</button>
-        </div>
-      </div>
+    <div class="divider"></div>
 
-      <div class="res-block">
-        <label>Secret Token (za autentikaciju MCP endpointa)</label>
-        <div class="copy-row">
-          <input id="st" type="text" readonly value="<?= htmlspecialchars($result['secret_token']) ?>">
-          <button class="copy-btn" onclick="cp('st',this)">Kopiraj</button>
-        </div>
-      </div>
+    <div class="mcp-block">
+      <label>Claude.ai MCP Server URL</label>
+      <p class="hint">Go to Claude.ai &rarr; Settings &rarr; Integrations &rarr; Add custom integration &rarr; paste this URL as the server URL.</p>
+      <div class="mcp-url" id="mcp-url"><?= htmlspecialchars($result['mcp_url']) ?></div>
+      <button class="copy-btn" onclick="cpText(<?= json_encode($result['mcp_url']) ?>,this)">Copy URL</button>
+    </div>
 
-      <hr class="divider">
-
-      <div class="mcp-url-block">
-        <label>URL za Claude.ai MCP konekciju</label>
-        <div class="mcp-url-value" id="mu"><?= htmlspecialchars($result['mcp_url']) ?></div>
-        <button class="copy-btn" onclick="cpText('<?= htmlspecialchars($result['mcp_url'], ENT_QUOTES) ?>',this)">Kopiraj URL</button>
-      </div>
-      <p style="font-size:12px;color:#6b7280;margin-top:8px;line-height:1.5">
-        U Claude.ai → Settings → Integrations → Add MCP server: unesi ovaj URL kao <strong>Server URL</strong>.
-        Token je već u URL-u kao <code>?token=</code> parametar, nije potreban poseban Authorization header.
-      </p>
-
-      <div class="warning">
-        <strong>⚠ Obriši ovaj fajl nakon setup-a!</strong>
-        <code>rm /var/www/keep.majstors.com/public/setup.php</code><br>
-        Setup stranica prima App Password — ne ostavljaj je dostupnom.
-      </div>
-
+    <div class="warning">
+      <strong>&#9888; Delete this file after setup!</strong>
+      <code>rm /var/www/keep.majstors.com/public/setup.php</code><br>
+      This page accepts your App Password &mdash; do not leave it publicly accessible.
     </div>
 
 <?php else: ?>
@@ -330,13 +300,12 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
     <?php endif; ?>
 
     <div class="prereq">
-      <strong>Pre nego što počneš:</strong><br>
-      Trebaš Google <strong>App Password</strong> (ne svoju normalnu lozinku).<br>
-      Napravi ga na:
-      <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">
-        myaccount.google.com/apppasswords
-      </a>
-      — zahteva uključenu 2FA.
+      <strong>Before you begin:</strong><br>
+      You need a Google <strong>App Password</strong> &mdash; not your regular Google password.<br>
+      Create one at
+      <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a>
+      (requires 2-step verification to be enabled).
+      Spaces in the password are ignored automatically.
     </div>
 
     <form method="post">
@@ -344,36 +313,32 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
         <label for="email">Google Email</label>
         <input type="email" id="email" name="email"
                value="<?= htmlspecialchars($_POST['email'] ?? '') ?>"
-               placeholder="ime@gmail.com" required autofocus>
+               placeholder="you@gmail.com" required autofocus>
       </div>
       <div class="field">
         <label for="password">App Password</label>
         <input type="password" id="password" name="password"
                placeholder="xxxx xxxx xxxx xxxx" required autocomplete="off">
       </div>
-      <button type="submit" class="btn">Pribavi token i konfiguriši</button>
+      <button type="submit" class="btn">Get Token &amp; Configure</button>
     </form>
 
 <?php endif; ?>
 
-  </div><!-- .card-body -->
-</div><!-- .card -->
+  </div>
+</div>
 
 <script>
 function cp(id, btn) {
-  var el = document.getElementById(id);
-  var val = el.tagName === 'TEXTAREA' ? el.value : el.value;
-  navigator.clipboard.writeText(val).then(function() {
-    var orig = btn.textContent;
-    btn.textContent = 'Kopirano!';
-    setTimeout(function(){ btn.textContent = orig; }, 1800);
+  navigator.clipboard.writeText(document.getElementById(id).value).then(function() {
+    var o = btn.textContent; btn.textContent = 'Copied!';
+    setTimeout(function(){ btn.textContent = o; }, 1800);
   });
 }
 function cpText(text, btn) {
   navigator.clipboard.writeText(text).then(function() {
-    var orig = btn.textContent;
-    btn.textContent = 'Kopirano!';
-    setTimeout(function(){ btn.textContent = orig; }, 1800);
+    var o = btn.textContent; btn.textContent = 'Copied!';
+    setTimeout(function(){ btn.textContent = o; }, 1800);
   });
 }
 </script>
